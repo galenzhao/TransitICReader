@@ -87,6 +87,27 @@ class StationDatabase private constructor(private val context: Context) {
         return result
     }
 
+    private fun localizedTUnionName(code: String, fallback: String): String {
+        val locale = context.resources.configuration.locales[0]
+        val language = when {
+            locale.language == "ja" -> "ja"
+            locale.language == "en" -> "en"
+            locale.language == "zh" && (locale.script == "Hant" ||
+                (locale.script.isEmpty() && locale.country in setOf("TW", "HK", "MO"))) -> "zh-Hant"
+            else -> return fallback
+        }
+        unifiedDb.rawQuery(
+            """
+            SELECT n.name FROM station_identifiers i
+            JOIN station_names n ON n.station_id = i.station_id
+            WHERE i.namespace = 'cn.tunion.station_key' AND i.event_kind = 'any'
+              AND i.code = ? AND n.language_code = ?
+            ORDER BY n.name LIMIT 1
+            """.trimIndent(),
+            arrayOf(code, language),
+        ).use { return if (it.moveToFirst()) it.getString(0) else fallback }
+    }
+
     fun findTUnionStation(code: String?): StationPoint? {
         val normalized = normalizeCode(code) ?: return null
         tUnionDb.rawQuery(
@@ -103,7 +124,7 @@ class StationDatabase private constructor(private val context: Context) {
             return StationPoint(
                 code = cursor.getString(0),
                 stationCode = cursor.getString(0),
-                name = cursor.getString(1),
+                name = localizedTUnionName(cursor.getString(0), cursor.getString(1)),
                 latitude = cursor.getDouble(2),
                 longitude = cursor.getDouble(3),
             )
@@ -124,7 +145,7 @@ class StationDatabase private constructor(private val context: Context) {
             return StationPoint(
                 code = cursor.getString(0),
                 stationCode = cursor.getString(0),
-                name = cursor.getString(1),
+                name = localizedTUnionName(cursor.getString(0), cursor.getString(1)),
                 latitude = cursor.getDouble(2),
                 longitude = cursor.getDouble(3),
             )

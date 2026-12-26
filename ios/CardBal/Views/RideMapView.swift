@@ -1422,8 +1422,19 @@ private final class StationGraphDatabase {
         defer { sqlite3_close(db) }
 
         var statement: OpaquePointer?
+        let language = Locale.current.language
+        let labelLanguage: String
+        switch language.languageCode?.identifier {
+        case "ja": labelLanguage = "ja"
+        case "en": labelLanguage = "en"
+        case "zh" where language.script?.identifier == "Hant": labelLanguage = "zh-Hant"
+        default: labelLanguage = ""
+        }
         let query = """
-            SELECT i.code, i.code, COALESCE(NULLIF(i.lookup_name, ''), s.name),
+            SELECT i.code, i.code,
+                   COALESCE((SELECT name FROM station_names
+                             WHERE station_id = s.id AND language_code = '\(labelLanguage)'
+                             ORDER BY name LIMIT 1), NULLIF(i.lookup_name, ''), s.name),
                    s.latitude, s.longitude
             FROM station_identifiers AS i
             JOIN stations AS s ON s.id = i.station_id

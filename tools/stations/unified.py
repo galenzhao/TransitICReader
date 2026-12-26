@@ -840,7 +840,12 @@ def build_chinese_stations(
                 ),
             )
             localized_names = [("zh-Hans", native_name, 1), ("und", name, 0)]
-            for language, column in (("en", "osm_name_en"), ("ja", "osm_name_ja"), ("zh-Hans", "osm_name_zh")):
+            for language, column in (
+                ("en", "osm_name_en"), ("ja", "osm_name_ja"),
+                ("zh-Hans", "osm_name_zh"), ("zh-Hant", "osm_name_zh_hant"),
+            ):
+                if column not in group[0].keys():  # Older portable databases lack Traditional Chinese.
+                    continue
                 localized = choose_text(str(row[column] or "") for row in group)
                 if localized:
                     localized_names.append((language, localized, 0))

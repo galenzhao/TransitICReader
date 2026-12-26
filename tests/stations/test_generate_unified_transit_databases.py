@@ -412,6 +412,20 @@ def digest(path: Path) -> str:
 
 
 class UnifiedTransitDatabaseGeneratorTests(unittest.TestCase):
+    def test_tunion_traditional_chinese_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            fixture = Fixture(root)
+            with closing(sqlite3.connect(fixture.resources / "tunion_stations.sqlite")) as source, source:
+                source.execute("ALTER TABLE tunion_stations ADD COLUMN osm_name_zh_hant TEXT")
+                source.execute("UPDATE tunion_stations SET osm_name_zh_hant = '中國站'")
+            database = generator.generate(fixture.resources, root / "output", GENERATED_AT)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT name FROM station_names WHERE station_id = 'cn:osm:node:1' "
+                    "AND language_code = 'zh-Hant'"
+                ).fetchall(), [("中國站",)])
+
     def test_terminal_ids_remain_separate_and_runtime_parity_is_checked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

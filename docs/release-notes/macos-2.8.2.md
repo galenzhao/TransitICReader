@@ -5,6 +5,7 @@
 - Lingnan Pass recognises more gates at Ezhangtan and Yijing Road in Guangzhou.
 - Shanghai City Union histories recognise more ferry terminals on the Taigong route.
 - China T-Union histories now show English names for more stations, including Dengyun in Suzhou and Taipingqiao in Harbin.
+- T-Union maps now support English, Japanese and Traditional Chinese.
 
 Requires macOS 13 or later and a compatible external USB NFC / CCID reader.
 
