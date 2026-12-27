@@ -238,8 +238,10 @@ struct SavedCardDetailView: View {
             if sorted.isEmpty {
                 Text("No records found").foregroundStyle(.secondary).font(.subheadline)
             } else {
+                let routes = TUnionBusRoutes(on: card)
                 ForEach(sorted, id: \.stableID) { tx in
                     TransitTransactionRow(tx: tx, cardFamily: card.cardFamily, reportCard: card)
+                        .environment(\.historyBusRoute, routes.resolve(tx))
                         .padding(.vertical, 4)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if let rawData = tx.rawData {
@@ -264,8 +266,10 @@ struct SavedCardDetailView: View {
             if sorted.isEmpty {
                 Text("No records found").foregroundStyle(.secondary).font(.subheadline)
             } else {
+                let routes = TUnionBusRoutes(on: card)
                 ForEach(sorted, id: \.stableID) { tx in
                     TransitTransactionRow(tx: tx, cardFamily: card.cardFamily, reportCard: card)
+                        .environment(\.historyBusRoute, routes.resolve(tx))
                         .padding(.vertical, 4)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if let rawData = tx.rawData {
@@ -356,6 +360,7 @@ struct CardCustomizeView: View {
                             isShowingFacePicker = false
                         }
                     )
+                    .id(card.id)
                 }
                 .fullScreenCover(isPresented: $isShowingCamera, onDismiss: cameraDidDismiss) {
                     ImagePicker(didFinish: { image in
@@ -714,6 +719,9 @@ private struct CardFacePickerSheet: View {
     let onCamera: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var tab = Tab.presets
+    @State private var searchText = ""
+    @FocusState private var searchFocused: Bool
+    @State private var refreshing = true
 
     private enum Tab: String, CaseIterable {
         case presets = "Presets"
@@ -733,13 +741,22 @@ private struct CardFacePickerSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .padding()
+                .onChange(of: tab) { _ in searchFocused = false }
                 if let card = store.card(withID: cardID) {
-                    ScrollView {
-                        switch tab {
-                        case .presets: presets(card: card)
-                        case .gallery: gallery(card: card)
-                        case .camera: camera
+                    switch tab {
+                    case .presets:
+                        searchField
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                presets(card: card).id(Tab.presets)
+                            }
+                            .scrollDismissesKeyboard(.interactively)
+                            .onChange(of: searchText) { _ in
+                                proxy.scrollTo(Tab.presets, anchor: .top)
+                            }
                         }
+                    case .gallery: ScrollView { gallery(card: card) }
+                    case .camera: ScrollView { camera }
                     }
                 }
             }
@@ -753,53 +770,124 @@ private struct CardFacePickerSheet: View {
                 }
             }
         }
-        .task { await store.refreshRemoteFaces(force: true) }
+        .task {
+            await store.refreshRemoteFaces(force: true)
+            refreshing = false
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            ZStack(alignment: .leading) {
+                if searchText.isEmpty {
+                    Text("Card name, city or design")
+                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                TextField("", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { searchFocused = false }
+                    .accessibilityLabel("Search presets")
+                    .accessibilityIdentifier("card-face.search")
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .onTapGesture { searchFocused = true }
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .accessibilityIdentifier("card-face.search.clear")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, searchText.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal)
+    }
+
+    private func emptyMessage(_ reason: CardFacePresetResults.EmptyReason) -> Text {
+        switch reason {
+        case .noMatches: return Text("No matching presets")
+        case .localOnly: return Text("No matches in the presets on this device.")
+        case .noNames: return refreshing ? Text("Loading presets…") : Text("Presets unavailable")
+        }
+    }
+
     private func presets(card: SavedCardRecord) -> some View {
         let entries = store.remoteFaceEntries(for: card)
+        let results = CardFacePresetResults(query: searchText, entries: entries, bundled: store.unpublishedPresets())
         return LazyVStack(alignment: .leading, spacing: 20) {
-            LazyVGrid(columns: columns, spacing: 16) {
-                tile(Text("Color"), selected: !card.finalIsUsingImage) {
-                    store.setIsUsingImage(false, for: card.id)
-                } face: {
-                    Rectangle().fill(card.colorFace())
+            if results.showsColor {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    tile(Text("Color"), selected: !card.finalIsUsingImage) {
+                        store.setIsUsingImage(false, for: card.id)
+                    } face: {
+                        Rectangle().fill(card.colorFace())
+                    }
+                    .accessibilityIdentifier("card-face.color")
                 }
-                .accessibilityIdentifier("card-face.color")
             }
-            if !entries.matched.isEmpty {
+            if !results.matched.isEmpty {
                 Text("For This Card").font(.headline).accessibilityAddTraits(.isHeader)
-                remoteGrid(entries.matched, card: card)
+                remoteGrid(results.matched, card: card, searching: !results.showsColor)
             }
-            if !entries.others.isEmpty || !store.unpublishedPresets().isEmpty {
+            if !results.others.isEmpty || !results.bundled.isEmpty {
                 Text(entries.matched.isEmpty ? "Presets" : "Other Presets")
                     .font(.headline).accessibilityAddTraits(.isHeader)
-                LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(store.unpublishedPresets()) { preset in
-                        if let image = UIImage(named: preset.fileName) {
-                            tile(Text(verbatim: preset.name), selected: card.finalIsUsingImage &&
-                                 card.faceImageFileName.flatMap(RemoteFaceManifest.publishedToken(for:)) ==
-                                 RemoteFaceManifest.publishedToken(for: preset.fileName)) {
-                                store.applyPreset(preset, to: card.id)
-                            } face: {
-                                Image(uiImage: image).resizable().scaledToFill()
-                            }
-                            .accessibilityIdentifier("card-face.preset.\(preset.fileName)")
-                        }
-                    }
-                }
-                remoteGrid(entries.others, card: card)
+                if !results.bundled.isEmpty { bundledGrid(results.bundled, card: card) }
+                if !results.others.isEmpty { remoteGrid(results.others, card: card, searching: !results.showsColor) }
+            }
+            if let reason = results.emptyReason {
+                emptyMessage(reason)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+                    .accessibilityIdentifier("card-face.search.empty")
             }
         }
         .padding()
     }
 
-    private func remoteGrid(_ entries: [RemoteFaceManifest.Entry], card: SavedCardRecord) -> some View {
+    private func bundledGrid(_ presets: [CardPreset], card: SavedCardRecord) -> some View {
+        LazyVGrid(columns: columns, spacing: 16) {
+            ForEach(presets) { preset in
+                if let image = UIImage(named: preset.fileName) {
+                    tile(Text(verbatim: preset.name), selected: card.finalIsUsingImage &&
+                         card.faceImageFileName.flatMap(RemoteFaceManifest.publishedToken(for:)) ==
+                         RemoteFaceManifest.publishedToken(for: preset.fileName)) {
+                        store.applyPreset(preset, to: card.id)
+                    } face: {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    }
+                    .accessibilityIdentifier("card-face.preset.\(preset.fileName)")
+                }
+            }
+        }
+    }
+
+    private func remoteGrid(_ entries: [RemoteFaceManifest.Entry], card: SavedCardRecord, searching: Bool) -> some View {
         LazyVGrid(columns: columns, spacing: 16) {
             ForEach(entries) { entry in
-                tile(Text(verbatim: entry.title()), selected: card.finalIsUsingImage &&
+                tile(Text(verbatim: entry.title(searching: searching)), selected: card.finalIsUsingImage &&
                      entry.token == card.faceImageFileName.flatMap(RemoteFaceManifest.publishedToken(for:))) {
                     store.applyRemoteFace(entry.token, to: card.id)
                 } face: {
@@ -878,7 +966,7 @@ private struct CardFacePickerSheet: View {
                     .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 3))
                 title.font(.caption.weight(selected ? .semibold : .regular))
                     .foregroundStyle(selected ? .primary : .secondary)
-                    .lineLimit(2).frame(height: 34, alignment: .top)
+                    .lineLimit(2).frame(minHeight: 34, alignment: .top)
             }
             .contentShape(Rectangle())
         }
@@ -919,7 +1007,10 @@ private struct RemoteFaceThumbnail: View {
             }
         }
         .task(id: token) {
-            image = await RemoteCardFaceCatalog.shared.image(for: token)
+            let catalog = RemoteCardFaceCatalog.shared
+            // Don't let a stale tile request a manifest refresh after a withdrawal.
+            guard !Task.isCancelled, catalog.manifest?.entry(for: token) != nil else { return }
+            image = await catalog.image(for: token)
             failed = image == nil
         }
     }
