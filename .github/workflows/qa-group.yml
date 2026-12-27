@@ -1,0 +1,142 @@
+name: CardBal 8200 unsigned QA
+on:
+  push:
+    branches: [ci/cardbal-8200]
+permissions:
+  contents: read
+env:
+  CARDBAL_STATIONS_SOURCE: ''
+  PYTHONOPTIMIZE: '0'
+jobs:
+  apple:
+    if: github.event.created && !github.event.deleted && !github.event.forced && github.run_attempt == 1
+    runs-on: xcode-27
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [catalyst, tests]
+    name: ${{ matrix.lane }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/data/development/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Identify release parent and prepare pinned resources
+        run: |
+          python3 -m tools.qa-group.candidate
+          python3 -m tools.stations.build --source csv --target all --no-sync-android
+          python3 tools/octopus_config.py --output ios/CardBal/Resources/OctopusEnquiryConfig.plist
+      - name: Check catalogs and production Swift readers
+        if: matrix.lane == 'tests'
+        run: |
+          command -v swiftc
+          python3 tools/localization.py --check
+          python3 -m tools.qa-group.catalog tests
+          python3 -m unittest -v tests.stations.test_build_cross_platform_station_assets \
+            tests.stations.test_generate_unified_transit_databases \
+            tests.maintenance.stations.test_tripreader_source.TripReaderSourceTests.test_station_prefixes_terminals_and_operator_names_are_not_interchangeable \
+            tests.maintenance.stations.test_tripreader_source.TripReaderSourceTests.test_shanghai_city_union_is_separate_from_tunion \
+            tests.maintenance.stations.test_tripreader_source.TripReaderSourceTests.test_conflicting_station_keys_fail_closed
+          python3 -m unittest -v tests.runtime.test_remote_card_faces tests.maintenance.stations.test_tunion_bus_routes tests.runtime.test_tunion_station_runtime tests.runtime.test_dual_applications tests.runtime.test_localization
+          python3 -m unittest -v tests.runtime.test_tunion_bus_routes tests.runtime.test_korean_catalog_runtime
+          python3 -m tools.qa-group.snapshot
+      - name: Check unsigned Mac app for Intel and Apple silicon
+        if: matrix.lane == 'catalyst'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project CardBal.xcodeproj -scheme CardBal -configuration Release \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -archivePath "$RUNNER_TEMP/CardBal.xcarchive" -derivedDataPath "$RUNNER_TEMP/Derived" archive \
+            ENABLE_HARDENED_RUNTIME=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            ONLY_ACTIVE_ARCH=NO 'ARCHS=arm64 x86_64'
+          app="$RUNNER_TEMP/CardBal.xcarchive/Products/Applications/CardBal.app/Contents"
+          test -s "$app/MacOS/CardBal"
+          archs=$(xcrun lipo -archs "$app/MacOS/CardBal")
+          echo "Mac architectures: $archs"
+          for arch in arm64 x86_64; do [[ " $archs " == *" $arch "* ]] || exit 1; done
+          for lang in en ja ko zh-Hans; do test -s "$app/Resources/$lang.lproj/Localizable.strings"; done
+          python3 -m tools.qa-group.catalog catalyst "$app/Resources"
+          python3 -m tools.qa-group.mac_lookup "$app/Resources"
+  jvm:
+    if: github.event.created && !github.event.deleted && !github.event.forced && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/data/development/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Identify release parent
+        run: python3 -m tools.qa-group.candidate
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-read-only: true
+          add-job-summary: never
+      - name: Prepare offline catalog test in the ephemeral unit test directory
+        run: python3 tools/qa-group/android.py
+      - name: Check localization
+        run: python3 tools/localization.py --check
+      # preBuild fetches the pinned Git station catalog and builds the assets once.
+      - name: Run synthetic JVM tests on all variants and assemble unsigned debug and R8 release
+        working-directory: android
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          # Keep development wallets out. Omit only the three methods requiring them.
+          test ! -d ../data/development
+          test ! -e local.properties
+          test -z "${CARDBAL_UPLOAD_STORE_FILE:-}"
+          cat > "$RUNNER_TEMP/synthetic.gradle" <<'GRADLE'
+          allprojects { p ->
+              p.pluginManager.withPlugin('com.android.application') {
+                  p.extensions.getByName('androidComponents').finalizeDsl { android ->
+                      // Even the usual disposable debug key is unnecessary for offline QA.
+                      android.buildTypes.each { variant -> variant.signingConfig = null }
+                      assert android.buildTypes.release.isMinifyEnabled()
+                      assert android.buildTypes.release.isShrinkResources()
+                  }
+              }
+              p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  filter {
+                      excludeTestsMatching 'ad.neko.cardbal.android.data.DevelopmentSamplesTest'
+                      excludeTestsMatching 'ad.neko.cardbal.android.nfc.JapaneseGateHistoryTest.sampleWalletsHideOnlyTheirUndated10cbRecords'
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --console=plain --max-workers=2 --init-script "$RUNNER_TEMP/synthetic.gradle" \
+            :app:test :app:assembleDebug :app:assembleRelease 2>&1 | \
+            grep -Eo '^> Task :app:[[:alnum:]]+( FAILED)?|[[:alnum:]_]+\.kt:[0-9]+:[0-9]+[^[:cntrl:]]*|[[:alnum:]_.]+Test > [[:alnum:]_]+ FAILED|^BUILD (SUCCESSFUL|FAILED)|^Execution failed for task .+|^> (Could not|Cannot|No such|A problem|Couldn.t) [^[:cntrl:]]*|^.*synthetic\.gradle.+line: [0-9]+'
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s app/build/outputs/mapping/release/mapping.txt
+      - name: Verify focused test counts, generated assets and both APKs
+        run: python3 -m tools.qa-group.catalog android
